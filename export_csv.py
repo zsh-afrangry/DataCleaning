@@ -36,10 +36,20 @@ def make_connection_url(db_name: str) -> str:
     return f"mysql+pymysql://{user}:{safe_pwd}@{host}:{port}/{db_name}?charset=utf8mb4"
 
 
-def export_to_csv(*, engine, query: str, output: str) -> None:
+def export_to_csv(
+    *,
+    engine,
+    query: str,
+    output: str,
+    infer_schema_length: int | None = None,
+) -> None:
     """执行查询并导出为 CSV。"""
     Path(output).parent.mkdir(parents=True, exist_ok=True)
-    df = pl.read_database(query, engine)
+    df = pl.read_database(
+        query,
+        engine,
+        infer_schema_length=infer_schema_length,
+    )
     df.write_csv(output)
 
 
@@ -50,9 +60,12 @@ def build_query(
     cast_decimal: str | None = None,
     decimal_cols: list[str] | None = None,
     all_cols: list[str] | None = None,
+    all_as_string: bool = False,
 ) -> str:
     """构造 SELECT 语句，必要时对 DECIMAL 列做 CAST。"""
-    if cast_decimal and decimal_cols and all_cols:
+    if all_as_string and all_cols:
+        cols = [f"CAST(`{c}` AS CHAR) AS `{c}`" for c in all_cols]
+    elif cast_decimal and decimal_cols and all_cols:
         if cast_decimal == "string":
             cols = [
                 f"CAST(`{c}` AS CHAR) AS `{c}`" if c in decimal_cols else f"`{c}`"
@@ -151,6 +164,17 @@ def main() -> None:
         help="将 DECIMAL 列转换为 string 或 float，避免高精度溢出/推断错误",
     )
     parser.add_argument(
+        "--all-as-string",
+        action="store_true",
+        help="将所有列转换为字符串（CAST AS CHAR），避免混合类型推断失败",
+    )
+    parser.add_argument(
+        "--infer-schema-length",
+        type=int,
+        default=10000,
+        help="Polars 读取数据库时的 schema 推断行数，0 表示全量推断，默认 10000",
+    )
+    parser.add_argument(
         "--query",
         help="自定义 SQL。若提供该参数，将忽略 --table/--where。若同时提供 --limit 且 SQL 未包含 LIMIT，将自动附加。",
     )
@@ -176,8 +200,9 @@ def main() -> None:
         Path(args.output_dir).mkdir(parents=True, exist_ok=True)
         tables = list_tables(engine, args.db)
         for tbl in tables:
+            need_cols = args.decimal_as or args.all_as_string
             dec_cols = list_decimal_columns(engine, args.db, tbl) if args.decimal_as else None
-            all_cols = list_all_columns(engine, args.db, tbl) if args.decimal_as else None
+            all_cols = list_all_columns(engine, args.db, tbl) if need_cols else None
             query = build_query(
                 tbl,
                 args.where,
@@ -185,20 +210,27 @@ def main() -> None:
                 cast_decimal=args.decimal_as,
                 decimal_cols=dec_cols,
                 all_cols=all_cols,
+                all_as_string=args.all_as_string,
             )
             output_path = Path(args.output_dir) / f"{tbl}.csv"
-            export_to_csv(engine=engine, query=query, output=str(output_path))
+            export_to_csv(
+                engine=engine,
+                query=query,
+                output=str(output_path),
+                infer_schema_length=args.infer_schema_length,
+            )
     else:
         if args.query:
             query = apply_limit(args.query, args.limit)
         else:
             if not args.table:
                 parser.error("未指定 --query 时必须提供 --table")
+            need_cols = args.decimal_as or args.all_as_string
             dec_cols = (
                 list_decimal_columns(engine, args.db, args.table) if args.decimal_as else None
             )
             all_cols = (
-                list_all_columns(engine, args.db, args.table) if args.decimal_as else None
+                list_all_columns(engine, args.db, args.table) if need_cols else None
             )
             query = build_query(
                 args.table,
@@ -207,8 +239,14 @@ def main() -> None:
                 cast_decimal=args.decimal_as,
                 decimal_cols=dec_cols,
                 all_cols=all_cols,
+                all_as_string=args.all_as_string,
             )
-        export_to_csv(engine=engine, query=query, output=args.output)
+        export_to_csv(
+            engine=engine,
+            query=query,
+            output=args.output,
+            infer_schema_length=args.infer_schema_length,
+        )
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 
 2. 运行导出脚本：
    - 导出全部表（每表一个 CSV，默认目录 `data/`）：
-     `python export_csv.py --db <数据库名> --all-tables --output-dir data`
+     `python export_csv.py --db jywscj --all-tables --output-dir data --decimal-as string --limit 10000`
      可选添加 `--where "id > 0"`（对所有表使用同一条件），`--limit 10000`（每表前 N 行）。
    - 导出单表：
      `python export_csv.py --db <数据库名> --table <表名> --output data/export.csv --limit 10000`
