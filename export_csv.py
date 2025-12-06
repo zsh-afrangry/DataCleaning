@@ -43,8 +43,35 @@ def export_to_csv(*, engine, query: str, output: str) -> None:
     df.write_csv(output)
 
 
-def build_query(table: str, where: str | None, limit: int | None) -> str:
-    base = f"SELECT * FROM {table}"
+def build_query(
+    table: str,
+    where: str | None,
+    limit: int | None,
+    cast_decimal: str | None = None,
+    decimal_cols: list[str] | None = None,
+    all_cols: list[str] | None = None,
+) -> str:
+    """构造 SELECT 语句，必要时对 DECIMAL 列做 CAST。"""
+    if cast_decimal and decimal_cols and all_cols:
+        if cast_decimal == "string":
+            cols = [
+                f"CAST(`{c}` AS CHAR) AS `{c}`" if c in decimal_cols else f"`{c}`"
+                for c in all_cols
+            ]
+        elif cast_decimal == "float":
+            cols = [
+                f"CAST(`{c}` AS DOUBLE) AS `{c}`" if c in decimal_cols else f"`{c}`"
+                for c in all_cols
+            ]
+        else:
+            cols = [f"`{c}`" for c in all_cols]
+    elif all_cols:
+        cols = [f"`{c}`" for c in all_cols]
+    else:
+        cols = ["*"]
+
+    select_cols = ", ".join(cols) if cols else "*"
+    base = f"SELECT {select_cols} FROM {table}"
     if where:
         base = f"{base} WHERE {where}"
     if limit:
@@ -73,6 +100,30 @@ def list_tables(engine, db_name: str) -> list[str]:
     return [r[0] for r in rows]
 
 
+def list_decimal_columns(engine, db_name: str, table: str) -> list[str]:
+    """列出指定表中 DECIMAL/Numeric 列名。"""
+    sql = text(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = :schema AND TABLE_NAME = :table "
+        "AND DATA_TYPE IN ('decimal', 'numeric')"
+    )
+    with engine.begin() as conn:
+        rows = conn.execute(sql, {"schema": db_name, "table": table}).all()
+    return [r[0] for r in rows]
+
+
+def list_all_columns(engine, db_name: str, table: str) -> list[str]:
+    """列出指定表的所有列名，按 ordinal_position 排序。"""
+    sql = text(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = :schema AND TABLE_NAME = :table "
+        "ORDER BY ORDINAL_POSITION"
+    )
+    with engine.begin() as conn:
+        rows = conn.execute(sql, {"schema": db_name, "table": table}).all()
+    return [r[0] for r in rows]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="将 MySQL 数据导出为 CSV（Polars）")
     parser.add_argument("--db", required=True, help="数据库名")
@@ -93,6 +144,11 @@ def main() -> None:
         "--limit",
         type=int,
         help="导出前 N 行；默认导出全部",
+    )
+    parser.add_argument(
+        "--decimal-as",
+        choices=["string", "float"],
+        help="将 DECIMAL 列转换为 string 或 float，避免高精度溢出/推断错误",
     )
     parser.add_argument(
         "--query",
@@ -120,7 +176,16 @@ def main() -> None:
         Path(args.output_dir).mkdir(parents=True, exist_ok=True)
         tables = list_tables(engine, args.db)
         for tbl in tables:
-            query = build_query(tbl, args.where, args.limit)
+            dec_cols = list_decimal_columns(engine, args.db, tbl) if args.decimal_as else None
+            all_cols = list_all_columns(engine, args.db, tbl) if args.decimal_as else None
+            query = build_query(
+                tbl,
+                args.where,
+                args.limit,
+                cast_decimal=args.decimal_as,
+                decimal_cols=dec_cols,
+                all_cols=all_cols,
+            )
             output_path = Path(args.output_dir) / f"{tbl}.csv"
             export_to_csv(engine=engine, query=query, output=str(output_path))
     else:
@@ -129,7 +194,20 @@ def main() -> None:
         else:
             if not args.table:
                 parser.error("未指定 --query 时必须提供 --table")
-            query = build_query(args.table, args.where, args.limit)
+            dec_cols = (
+                list_decimal_columns(engine, args.db, args.table) if args.decimal_as else None
+            )
+            all_cols = (
+                list_all_columns(engine, args.db, args.table) if args.decimal_as else None
+            )
+            query = build_query(
+                args.table,
+                args.where,
+                args.limit,
+                cast_decimal=args.decimal_as,
+                decimal_cols=dec_cols,
+                all_cols=all_cols,
+            )
         export_to_csv(engine=engine, query=query, output=args.output)
 
 
