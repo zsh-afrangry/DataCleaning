@@ -7,11 +7,15 @@
    - `pip install sqlalchemy pymysql`
 
 2. 运行导出脚本：
-   - 使用表名导出：
-     `python export_csv.py --db <数据库名> --table <表名> --output data.csv`
-     可选添加 `--where "id > 0"` 之类条件。
+   - 导出全部表（每表一个 CSV，默认目录 `data/`）：
+     `python export_csv.py --db <数据库名> --all-tables --output-dir data`
+     可选添加 `--where "id > 0"`（对所有表使用同一条件），`--limit 10000`（每表前 N 行）。
+   - 导出单表：
+     `python export_csv.py --db <数据库名> --table <表名> --output data/export.csv --limit 10000`
+     可选 `--where` 过滤。
    - 使用自定义 SQL：
-     `python export_csv.py --db <数据库名> --query "SELECT * FROM my_table LIMIT 1000" --output data.csv`
+     `python export_csv.py --db <数据库名> --query "SELECT * FROM my_table" --limit 10000 --output data/export.csv`
+     若 SQL 已含 LIMIT，`--limit` 将被忽略。
 
 3. 连接信息默认值（可通过环境变量覆盖）：
    - 主机：`DB_HOST`（默认 `sh-cdb-l90hkzam.sql.tencentcdb.com`）
