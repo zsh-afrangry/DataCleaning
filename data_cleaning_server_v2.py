@@ -9,6 +9,10 @@
 
 使用方法：
     python data_cleaning_server_v2.py
+
+端口约定：
+- 为了和 LM Studio 中的 my_local_mcp 行为保持一致，本服务默认使用 8000 端口（FastMCP 的默认设置）。
+- 你在同一时间只运行一个 SSE MCP 服务（要么 my_local_mcp，要么 DataCleaningMaster_V2）。
 """
 
 from mcp.server.fastmcp import FastMCP
@@ -485,10 +489,24 @@ if __name__ == "__main__":
     print("   2. 确保MongoDB正在运行")
     print("   3. 在LM Studio中配置此MCP服务器")
     print()
-    print("正在监听连接...")
+    print("🌐 服务器信息:")
+    print("   - 模式: SSE")
+    print("   - 地址: http://127.0.0.1:8000/sse")
+    print("   - 端口: 8000 (FastMCP 默认端口)")
+    print()
+    print("📝 LM Studio 配置（mcp.json）示例:")
+    print('{')
+    print('  "mcpServers": {')
+    print('    "DataCleaningMaster_V2": {')
+    print('      "url": "http://127.0.0.1:8000/sse"')
+    print('    }')
+    print('  }')
+    print('}')
+    print()
+    print("正在监听连接 (SSE, 端口 8000)...")
     print("=" * 80)
     print()
     
-    # 使用SSE模式启动
+    # 使用 SSE 模式启动（使用 FastMCP 默认端口 8000）
     mcp.run(transport="sse")
 

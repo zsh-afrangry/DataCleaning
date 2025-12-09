@@ -1,122 +1,255 @@
-# 通用规则驱动数据清洗系统 - 实施规划
+# 通用数据探查 + 清洗 + 复查「Agent 工作流」规划（高密度版）
 
-## 1. 系统目标
-构建一个"规则与代码分离"的智能清洗系统。
-- **核心理念**：清洗逻辑由 MongoDB 中的 JSON 规则定义，Python 只提供原子操作函数。
-- **角色分工**：
-  - **MongoDB**：存储字段级清洗规则（如：身份证正则、必填项、数值范围）。
-  - **Python 引擎**：通用解释器，读取规则并执行对应的 Polars 操作。
-  - **MCP Server**：提供工具让模型查询规则、制定计划、执行清洗。
-  - **LM Studio (模型)**：充当"业务专家"，负责分析数据、匹配规则、生成清洗策略。
-
----
-
-## 2. 数据库设计 (MongoDB)
-
-新建集合：`cleaning_rules`
-
-### Document 结构示例
-```json
-{
-  "_id": "rule_auto_generated_id",
-  "name": "身份证标准清洗",           // 规则名称
-  "field_type": "idcard",             // 适用的字段类型（业务语义）
-  "match_patterns": ["idcard", "身份证", "sfz"], // 字段名匹配模式（正则）
-  "pipeline": [                       // 清洗流水线（顺序执行）
-    {
-      "op": "strip",                  // 原子操作：去空格
-      "params": {}
-    },
-    {
-      "op": "regex_match",            // 原子操作：正则校验
-      "params": {
-        "pattern": "^\\d{17}[\\dXx]$",
-        "action_on_fail": "null"      // 失败策略：置空 / 标记 / 报错
-      }
-    },
-    {
-      "op": "transform",
-      "params": {
-        "func": "upper",              // 转大写（处理x->X）
-        "target": "suffix"            // 仅针对后缀（可选参数）
-      }
-    }
-  ],
-  "created_at": "2024-12-09T..."
-}
-```
+## 1. 总体目标（面向 LM Studio + MCP）
+- **自然语言入口**：用户只说一句话：  
+  *“对这张表做数据探查 + 数据分析 + 数据清洗，最后再对清洗后的结果做一次数据分析。”*
+- **AI 自动完成**：
+  - 自主规划步骤（先 EDA → 诊断问题 → 设计清洗方案 → 执行 → 复查）。
+  - 自主选择 & 组合 MCP 工具，多轮调用，而不是“一键按钮”。
+  - 全程记录：使用了哪些工具、每步结论、关键指标、异常点。
+- **通用化**：不绑定具体表名，尽量做到“同一套工具/流程，适配尽可能多的 CSV 表、字段类型和业务场景”。
 
 ---
 
-## 3. 核心模块开发规划
+## 2. 工具分层设计总览
 
-### 3.1 原子函数库 (`cleaners/atomic_ops.py`)
-定义无状态的、可复用的 Polars 操作函数。
-- `op_strip(series)`: 去除首尾空格
-- `op_regex_filter(series, pattern)`: 正则过滤
-- `op_fill_null(series, value)`: 填充缺失值
-- `op_to_date(series, format)`: 日期转换
-- `op_standardize_enum(series, mapping)`: 枚举标准化
+- **L0：原子操作层（已有）**  
+  - 实现：`cleaners/atomic_ops.py` 中的 `op_strip / op_regex_match / op_parse_datetime / ...`  
+  - 特点：字段级、无状态、不可直接被 MCP 调用，由规则引擎组合。
 
-### 3.2 通用清洗引擎 (`universal_cleaner.py`)
-负责解释执行规则。
-- **输入**：DataFrame + 清洗计划（Schema Mapping）
-- **逻辑**：
-  1. 遍历计划中的每个字段。
-  2. 从 MongoDB 拉取对应的 Rule Pipeline。
-  3. 依次调用 `atomic_ops` 里的函数处理该列。
-  4. 记录清洗日志和错误行。
-- **输出**：Cleaned DataFrame + Error Report
+- **L1：规则 & 引擎层（已有雏形）**  
+  - `rule_manager.py`：规则 CRUD + 匹配列名 → 规则列表。  
+  - `universal_cleaner.py`：`UniversalCleaner` + `clean_csv_with_rules` 字段级清洗执行器。
 
-### 3.3 规则管理器 (`rule_manager.py`)
-负责与 MongoDB 交互。
-- `find_rules_for_columns(columns)`: 根据列名猜测适用规则。
-- `save_rule(rule_def)`: 持久化新规则。
-- `get_rule(rule_id)`: 获取规则详情。
+- **L2：MCP 工具层（需要扩展和拆分）**  
+  - **探查 / 诊断**：多维度 EDA 工具族（不仅仅是 schema）。  
+  - **规划 / 设计**：规则推荐、自动 plan 生成、风险评估。  
+  - **执行 / 复查**：按 plan 执行清洗 + 清洗后 EDA + 效果对比。  
+  - **审计 / 解释**：记录每次决策、tool 调用、思路摘要。
+
+- **L3：Agent 策略层（由大模型驱动）**  
+  - 实质是：通过 LM Studio 的 prompt + MCP 工具描述，引导模型遵循既定 workflow，而不是乱按按钮。
 
 ---
 
-## 4. MCP Server 接口改造 (`data_cleaning_server.py`)
+## 3. L2 工具族设计（核心重点）
 
-废弃旧的单一入口，提供更细粒度的工具链：
+### 3.1 探查/诊断类工具（EDA Tools）
 
-1.  **`analyze_file_schema(file_path)`**
-    - 功能：读取 CSV 表头和前几行，返回字段列表和类型猜测。
-    - 目的：让模型"看"懂数据结构。
+> 目标：替代/封装 `explore_person_info_government.py` 的功能，但做成通用 + 可组合的 MCP 工具。
 
-2.  **`recommend_rules(file_path)`**
-    - 功能：调用 `rule_manager`，根据字段名自动匹配推荐规则。
-    - 返回：`{"idcard": "rule_001", "name": "rule_005"}`
-    - 目的：让模型知道系统里已有哪些现成能力。
+#### 3.1.1 表级 EDA
+- **`eda_overview(file_path)`**
+  - 功能：整表概览（高层摘要），只读。
+  - 输出要点：
+    - 行数、列数、内存占用。
+    - 各字段名 + 推断类型 + NULL 数量 + 基本统计（均值/中位数/唯一值数）。
+    - 简单的“数据健康评分”（如 0~100 分），供 Agent 快速比较。
+  - 用途：Agent 初步“摸底”，决定是否继续深入。
 
-3.  **`execute_cleaning_with_plan(file_path, cleaning_plan)`**
-    - 功能：接受模型确认后的清洗计划（字段->规则映射），调用 `universal_cleaner` 执行。
-    - 目的：执行实际清洗。
+- **`eda_missingness(file_path)`**
+  - 功能：专门分析缺失值模式。
+  - 输出：
+    - 每列缺失率表（按缺失率降序）。
+    - 组合缺失模式（如：A 缺失时 B 也常缺）。
+    - 标记“问题列”：缺失率 > 阈值（如 30%）。
 
-4.  **`add_new_rule(name, match_patterns, pipeline_json)`**
-    - 功能：让模型学习新规则并存入库。
-    - 目的：系统的自我进化能力。
+- **`eda_duplicates(file_path, key_columns_json=None)`**
+  - 功能：整表重复记录分析。
+  - 输出：
+    - 全行重复条数、占比。
+    - 若传 `key_columns_json`（如 `["idcard","qh"]`），则按 key 检查重复。
+    - 返回一些 top 重复 key 示例。
+
+- **`eda_target_column(file_path, column_name)`**
+  - 功能：对单列做深度 profile。
+  - 针对不同类型自动切换策略：
+    - 数值：最值、分位数、直方图桶摘要、异常值（箱线图规则）。  
+    - 日期：时间范围、最早/最晚、常见格式、解析失败率。  
+    - 枚举字符串：唯一值数、top N 取值 + 占比、长尾情况。  
+    - 任意字符串：长度分布、空/空白/特殊字符比例、可见格式模式样本。
+
+- **`eda_cross_field(file_path, columns_json)`**
+  - 功能：简单字段间一致性/关联分析。
+  - 示例：
+    - `idcard` ↔ `name`：相同 idcard 的不同 name 数量。  
+    - `company_name` ↔ `idcard`：同公司多法人情况。  
+    - 连续变量间的相关性（粗略 Pearson/Spearman）。
+  - 输出为“发现列表”，供 Agent 推断结构问题。
+
+#### 3.1.2 字段类型/模式识别工具
+- **`infer_column_semantics(file_path)`**
+  - 功能：自动猜字段“语义类型”（业务层）：idcard、phone、email、code、enum、date、free_text 等。
+  - 输出：`{column_name: {dtype, semantic_type, confidence}}`
+  - 用途：让 Agent 知道“这列应该用哪类规则”，而不仅是“它是 Utf8”。
+
+- **`sample_column_values(file_path, column_name, n=20)`**
+  - 功能：抽样返回该列的原始值样本。
+  - 用途：让模型肉眼（大模型眼）直接观察一些脏值模式，辅助设计规则。
 
 ---
 
-## 5. 实施步骤 (Step-by-Step)
+### 3.2 规则/方案规划类工具（Planning Tools）
 
-1.  **准备阶段**
-    - [ ] 创建 `cleaners/atomic_ops.py`，迁移现有的清洗逻辑（如身份证校验、去空格）为独立函数。
-    - [ ] 在 `data_cleaning_config.py` 中添加新集合配置。
+> 目标：让模型把“EDA 发现的问题”转化为“规则/清洗计划”，而不直接洗。
 
-2.  **引擎开发**
-    - [ ] 开发 `rule_manager.py`，实现规则的 CRUD。
-    - [ ] 开发 `universal_cleaner.py`，实现规则解释器。
+- **`recommend_rules_for_file(file_path)`（已有）**
+  - 基于列名匹配规则：输出每列可能适用的规则列表 + 简短说明。
 
-3.  **规则迁移**
-    - [ ] 编写脚本，将 `clean_person_info_government.py` 中的逻辑转化为 JSON 规则存入 MongoDB。
-    - [ ] 验证：用新引擎跑旧数据，确保结果一致。
+- **`recommend_rules_for_semantics(semantics_json)`**
+  - 输入：`[{column: "idcard", semantic_type: "idcard"}, ...]`
+  - 功能：根据“语义类型”推荐规则（不是仅靠字段名）。
 
-4.  **MCP 集成**
-    - [ ] 修改 `data_cleaning_server.py`，注册新工具。
-    - [ ] 在 LM Studio 中测试新流程："分析这张表 -> 推荐规则 -> 执行清洗"。
+- **`generate_cleaning_plan(file_path, strategy="conservative")`**
+  - 高层规划工具，不直接执行：
+  - 内部可调用：
+    - `eda_overview`
+    - `eda_missingness`
+    - `infer_column_semantics`
+    - `recommend_rules_for_file`
+  - 输出：
+    - `plan_id`
+    - `column_rule_mapping`（列→规则ID）
+    - 每个字段的“干预理由”（基于 EDA 的简短说明）
+  - 策略可选：
+    - conservative：只对问题明显且规则成熟的字段动手。
+    - aggressive：尽可能多地应用规则。
 
-5.  **文档与测试**
-    - [ ] 更新 README。
-    - [ ] 编写 Prompt 模板，指导模型如何定义新规则。
+- **`explain_cleaning_plan(plan_id)`**
+  - 功能：给人类看的“可读版清洗方案”：  
+    - 哪些列会被怎么洗；  
+    - 依据哪些 EDA 结论/质量问题；  
+    - 预计影响（行数/错误率变化的预期）。
+
+---
+
+### 3.3 执行/复查类工具（Execution & Post‑EDA）
+
+- **`execute_cleaning_plan(file_path, plan_id_or_mapping_json, output_dir)`（已有雏形）**
+  - 建议改为：
+    - 允许传 `plan_id`（从 DB 取 mapping），也允许直接给 `column_rule_mapping_json`。
+    - 返回：
+      - `run_id`
+      - summary（变更条数、错误条数、输出路径）
+
+- **`post_cleaning_eda(run_id)`**
+  - 功能：在清洗结果上自动跑一套“复查 EDA”（可以重用前面的 EDA 工具，但指向清洗后文件）。
+  - 输出：
+    - 前后对比摘要：  
+      - 缺失率 ↓ 多少  
+      - 格式错误数 ↓ 多少  
+      - 重复数 ↓ 多少  
+    - 仍存在的主要问题列表（便于下一轮规则设计）。
+
+- **`compare_eda_reports(before_report_id, after_report_id)`**
+  - 功能：对两份 EDA 报告做 diff，总结变化。
+  - 用于“清洗有效性评估”。
+
+---
+
+### 3.4 审计 / 元信息类工具（Meta & Audit Tools）
+
+- **`log_tool_usage(session_id, tool_name, args, summary)`**
+  - 可不是 MCP tool，而是引擎内部调用的记录函数（写 Mongo / 文件）。
+
+- **MCP 侧暴露：`get_session_history(session_id)`**
+  - 功能：回放某次“完整数据处理”里，模型调用了哪些 tools、顺序如何、每步要点。
+  - 用途：
+    - 你人肉调试；
+    - 模型自检（反思自己是否有更优流程）。
+
+- **`list_recent_runs(limit)`**
+  - 罗列最近的 `cleaning_run` / `eda_session`，让模型知道历史上下文（是否已经处理过这张表）。
+
+---
+
+## 4. 多场景工具脑暴（尽量发散）
+
+### 4.1 数据质量诊断场景
+- 异常值检测：
+  - 极端值识别（数值、日期，如未来日期、过早日期）。
+  - 类别分布极不均衡（疑似脏值或编码问题）。
+  - 基于简单模型的 outlier detection（如 z-score 简约版）。
+
+- 逻辑一致性：
+  - ID ↔ Name 一致性（同 ID 多 Name / 同 Name 多 ID）。
+  - 组合字段唯一性约束检查（如 qh+idcard 应唯一）。
+  - 时间线一致性（开始时间 < 结束时间，更新时间 ≥ 创建时间）。
+
+- 结构问题：
+  - 列间线性依赖（如某列恒等于另一列）。
+  - 字段信息泄露（目标泄露，未来信息出现在训练集）。
+
+### 4.2 清洗策略决策场景
+- 缺失值处理方案生成：
+  - 根据业务类型 & 缺失模式推荐：
+    - 丢行 / 填充（均值/众数/特殊值）/ 建 dummy 标记 / 分桶。
+
+- 编码/枚举标准化：
+  - 从 top N 取值抽样，让模型归纳“同义词簇”（如“企业”“企业单位”“公司”）。
+  - 自动生成 standardize_enum 的 mapping 草稿。
+
+- 文本清洗：
+  - 邮箱/手机号正则推断；
+  - 地址字段拆分（省市区街道）草案；
+  - 人名/机构名噪声字符去除（括号、后缀等）。
+
+### 4.3 特征工程/下游分析场景（可选，未来扩展）
+- 对日期列生成衍生特征（年/月/日、是否节假日、时间间隔）。
+- 对分类列做 target encoding 方案建议。
+- 对数值列做分箱建议（等频/等距/自适应）。
+
+---
+
+## 5. 编码配套工作（日志、DB、交互提示等）
+
+### 5.1 MongoDB 设计（新增/补充）
+
+- `eda_sessions` 集合：
+  - 字段：
+    - `_id`, `file_path`, `columns`, `created_at`, `tools_used`, `high_level_summary`, `problems_found`（列表）。
+
+- `cleaning_runs`（现有基础上扩展）：
+  - 增加：
+    - `plan_id`
+    - `before_eda_id`
+    - `after_eda_id`
+    - `effectiveness_summary`（如：错误率从 X%→Y%）
+
+- `agent_sessions`：
+  - 记录一次“用户请求”从开始到结束：
+    - 输入自然语言；
+    - 每一步调用的 MCP 工具（名称/参数/输出摘要）；
+    - 模型给用户的最终回答。
+
+### 5.2 日志 / 终端输出
+
+- 统一使用结构化日志：
+  - `level | timestamp | session_id | tool | message`
+  - 对关键事件（plan 生成、清洗成功/失败、异常统计）打印摘要。
+
+### 5.3 Prompt / 行为规范（写给 LM Studio）
+
+- 在 MCP 插件描述中加入“工作流规范”：
+  1. 收到“探查+清洗+复查”的请求时，必须先：
+     - 调用 `eda_overview` + `eda_missingness` + `infer_column_semantics`；
+  2. 然后根据 EDA 结果：
+     - 若已有规则足够，调用 `generate_cleaning_plan` 生成方案，并用自然语言向用户复述计划；
+  3. 只在用户认可（或你判断风险可接受）时：
+     - 调用 `execute_cleaning_plan`；
+  4. 清洗完成后必须：
+     - 调用 `post_cleaning_eda` 或重跑 `eda_overview` 进行前后对比；
+  5. 最终回答中：
+     - 明确列出本次用了哪些工具、主要结论和遗留问题。
+
+---
+
+## 6. 总结：下一步实施顺序建议（供你后续按需实现）
+
+1. **先补 EDA 工具族**：`eda_overview`, `eda_missingness`, `eda_duplicates`, `eda_target_column`, `infer_column_semantics`。  
+2. **实现 plan 相关工具**：`generate_cleaning_plan`, `explain_cleaning_plan`。  
+3. **复查 & 对比工具**：`post_cleaning_eda`, `compare_eda_reports`。  
+4. **审计工具**：`get_session_history`, `list_recent_runs`。  
+5. **根据实际使用情况继续扩展专用场景工具**（异常检测、逻辑一致性检查、文本字段规则生成等）。
+
+> 整体思路：先把“看数据”和“想怎么洗”的工具做细、做全，让 AI 真的有空间“先分析、再决策、后执行”；当前的 6 个工具可以作为底座，在此基础上做拆分和增强。**

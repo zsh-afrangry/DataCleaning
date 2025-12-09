@@ -10,6 +10,10 @@
     python data_cleaning_server.py
 """
 
+# ⚠️ 重要：必须在导入 FastMCP 之前设置端口
+import os
+os.environ["PORT"] = "8011"
+
 from mcp.server.fastmcp import FastMCP
 import data_cleaning_logic
 from data_cleaning_config import MCP_SERVER_NAME, MCP_DEPENDENCIES
@@ -294,10 +298,20 @@ if __name__ == "__main__":
     print("  2. 在LM Studio中配置此MCP服务器")
     print("  3. 使用自然语言让模型调用工具")
     print()
+    print("🌐 服务器信息:")
+    print("   - 模式: SSE")
+    print("   - 地址: http://127.0.0.1:8011/sse")
+    print("   - 端口: 8011")
+    print()
+    print("📝 LM Studio 配置（mcp.json）:")
+    print('   "DataCleaningMaster": {')
+    print('     "url": "http://127.0.0.1:8011/sse"')
+    print('   }')
+    print()
     print("正在监听连接...")
     print("=" * 80)
     print()
     
-    # 使用SSE模式启动（兼容LM Studio）
+    # 使用SSE模式启动（端口在文件开头设置）
     mcp.run(transport="sse")
 
