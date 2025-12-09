@@ -14,6 +14,7 @@ DB_NAME = "data_cleaning_db"
 REPORTS_COLLECTION = "exploration_reports"
 CLEANING_LOGS_COLLECTION = "cleaning_logs"
 DATASETS_COLLECTION = "datasets_meta"
+CLEANING_RULES_COLLECTION = "cleaning_rules"  # 新增：清洗规则集合
 
 # ============================================================================
 # 数据清洗配置
