@@ -585,49 +585,24 @@ def explore_person_info_government(file_path: str):
             time_parsed = time_col.str.strptime(pl.Datetime, strict=False)
             parse_success = ~time_parsed.is_null()
             fail_count = rows - parse_success.sum()
-            
+
             summary.append(f" update_time（登记时间）:")
             if fail_count > 0:
                 summary.append(f"   - [!] 解析失败: {fail_count} 条 ({fail_count/rows*100:.2f}%)")
             else:
                 summary.append(f"   - [OK] 解析全部成功")
-            
+
             if parse_success.sum() > 0:
                 valid_times = time_parsed.filter(parse_success)
                 min_time = valid_times.min()
                 max_time = valid_times.max()
                 summary.append(f"   - 时间范围: {min_time} 至 {max_time}")
             summary.append("")
-        except:
+        except Exception:
             summary.append(f" update_time（登记时间）:")
             summary.append(f"   - [X] 解析出错，需要检查格式")
             summary.append("")
-    
-    # company_nature 问题
-    if 'company_nature' in df.columns:
-        nature_col = df.get_column('company_nature').cast(pl.Utf8)
-        distinct_count = nature_col.n_unique()
-        
-        summary.append(f" company_nature（企业性质）:")
-        summary.append(f"   - 不同取值数量: {distinct_count}")
-        
-        # 检查脏值
-        dirty_patterns = ["", "-", "/", "未知", "NA", "其它", "其他"]
-        dirty_count = 0
-        for pattern in dirty_patterns:
-            if pattern == "":
-                count = (nature_col.str.strip_chars() == "").sum()
-        else:
-                count = (nature_col == pattern).sum()
-            if count > 0:
-                dirty_count += count
-        
-        if dirty_count > 0:
-            summary.append(f"   - [!] 疑似脏值: {dirty_count} 条 ({dirty_count/rows*100:.2f}%)")
-    else:
-            summary.append(f"   - [OK] 无明显脏值")
-        summary.append("")
-    
+
     # 打印小结
     for line in summary:
         print(line)
@@ -644,48 +619,68 @@ def explore_person_info_government(file_path: str):
     print()
 
 
-if __name__ == "__main__":
-    # 指定要探查的 CSV 文件路径
-    csv_file_path = 'data/person_info_government.csv'
-    
+def run_and_save_report(file_path: str, report_prefix: str | None = None) -> Path:
+    """
+    运行一次 explore_person_info_government 并将输出同时写入控制台和报告文件。
+
+    Args:
+        file_path: 要探查的 CSV 文件路径
+        report_prefix: 报告文件名前缀（可选），例如：
+            - 'explore_person_info_government_before'
+            - 'explore_person_info_government_after'
+
+    Returns:
+        Path: 生成的报告文件路径
+    """
+    csv_path = Path(file_path)
+
     # 创建报告输出目录
     report_dir = Path("reports")
     report_dir.mkdir(exist_ok=True)
-    
+
     # 生成报告文件名（带时间戳）
+    if report_prefix is None:
+        report_prefix = "explore_person_info_government"
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    report_file = report_dir / f"explore_person_info_government_{timestamp}.txt"
-    
+    report_file = report_dir / f"{report_prefix}_{timestamp}.txt"
+
     # 创建一个类来同时输出到控制台和文件
     class TeeOutput:
         def __init__(self, *files):
             self.files = files
-        
+
         def write(self, text):
             for f in self.files:
                 f.write(text)
                 f.flush()  # 立即刷新，确保写入
-        
+
         def flush(self):
             for f in self.files:
                 f.flush()
-    
+
     # 打开报告文件并重定向输出
     with open(report_file, 'w', encoding='utf-8') as f:
         # 保存原始的 stdout
         original_stdout = sys.stdout
-        
+
         # 设置为同时输出到控制台和文件
         sys.stdout = TeeOutput(sys.stdout, f)
-        
+
         try:
             # 执行探查
-            explore_person_info_government(csv_file_path)
-            
+            explore_person_info_government(str(csv_path))
+
             # 输出报告保存位置
             print(f"\n[TIP] 报告已保存到: {report_file}")
         finally:
             # 恢复原始的 stdout
             sys.stdout = original_stdout
-    
+
     print(f"\n[OK] 探查完成！报告已保存到: {report_file}")
+    return report_file
+
+
+if __name__ == "__main__":
+    # 保持原有行为：对原始 CSV 做一次探查并输出报告
+    default_csv = 'data/person_info_government.csv'
+    run_and_save_report(default_csv, report_prefix="explore_person_info_government")

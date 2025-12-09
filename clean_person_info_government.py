@@ -579,7 +579,8 @@ def save_outputs(df: pl.DataFrame, errors: dict, output_dir: str = "data_cleaned
     
     # 1. 保存完整清洗数据（包含原列和清洗列）
     full_output = output_path / "person_info_government_full_cleaned.csv"
-    df.write_csv(full_output, encoding='utf-8')
+    # Polars 默认使用 UTF-8 编码，这里不再传 encoding 参数以兼容不同版本
+    df.write_csv(full_output)
     print(f"[SAVE] 完整清洗数据: {full_output}")
     print(f"       包含原列和清洗列，共 {df.height} 行")
     
@@ -592,7 +593,7 @@ def save_outputs(df: pl.DataFrame, errors: dict, output_dir: str = "data_cleaned
     clean_df_unique = clean_df.select(clean_cols).unique()
     
     clean_output = output_path / "person_info_government_clean.csv"
-    clean_df_unique.write_csv(clean_output, encoding='utf-8')
+    clean_df_unique.write_csv(clean_output)
     print(f"[SAVE] 干净数据: {clean_output}")
     print(f"       仅完整记录，已去重，共 {len(clean_df_unique)} 行")
     
@@ -603,7 +604,7 @@ def save_outputs(df: pl.DataFrame, errors: dict, output_dir: str = "data_cleaned
         
         for error_type, error_df in errors.items():
             error_file = error_dir / f"{error_type}.csv"
-            error_df.write_csv(error_file, encoding='utf-8')
+            error_df.write_csv(error_file)
             print(f"[SAVE] 错误报告: {error_file} ({len(error_df)} 条)")
     
     # 4. 生成清洗摘要报告

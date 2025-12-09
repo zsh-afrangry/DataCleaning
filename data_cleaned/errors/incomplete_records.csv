@@ -1,0 +1,2 @@
+qh,company_name,name,idcard,update_time,company_nature,qh_clean,qh_is_valid,company_name_clean,name_clean,idcard_clean,idcard_is_valid,update_time_clean,company_nature_clean,company_nature_is_valid,record_is_complete
+420921,孝昌县数据测试中心,身份证17位,42092119880101001,2021/06/16T03:05:39.000000,企业,420921,true,孝昌县数据测试中心,身份证17位,,false,2021-06-16T03:05:39.000000,企业,true,false
